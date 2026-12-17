@@ -8,6 +8,7 @@ import { useState } from "react";
 import userIcon from "@/public/tabMenuIcons/userIcon.svg";
 import projectIcon from "@/public/tabMenuIcons/projectIcon.svg";
 import blogIcon from "@/public/tabMenuIcons/blogIcon.svg";
+import notesIcon from "@/public/tabMenuIcons/notesIcon.svg";
 import bookmarkIcon from "@/public/tabMenuIcons/bookmarkIcon.svg";
 
 export default function NavMenu() {
@@ -18,6 +19,7 @@ export default function NavMenu() {
     { icon: userIcon, name: "About", link: "/" },
     { icon: projectIcon, name: "Projects", link: "/projects" },
     { icon: blogIcon, name: "Blogs", link: "/blogs" },
+    { icon: notesIcon, name: "Notes", link: "/notes" },
     { icon: bookmarkIcon, name: "Bookmarks", link: "/bookmarks" },
   ];
 
@@ -36,7 +38,8 @@ export default function NavMenu() {
               href={tab.link}
               className={`flex gap-2 p-2 ${
                 pathname === tab.link ||
-                (pathname.startsWith("/bookmarks") && tab.link === "/bookmarks")
+                (pathname.startsWith("/bookmarks") && tab.link === "/bookmarks") ||
+                (pathname.startsWith("/notes") && tab.link === "/notes")
                   ? "bg-clay-100 dark:bg-clay-900"
                   : "hover:bg-clay-50 dark:hover:bg-stone-700 ease-out transition-all duration-300"
               } outline-hidden cursor-pointer font-medium leading-none rounded`}
@@ -87,7 +90,8 @@ export default function NavMenu() {
                 className={`flex gap-2 p-3 ${
                   pathname === tab.link ||
                   (pathname.startsWith("/bookmarks") &&
-                    tab.link === "/bookmarks")
+                    tab.link === "/bookmarks") ||
+                  (pathname.startsWith("/notes") && tab.link === "/notes")
                     ? "bg-clay-100 dark:bg-clay-900"
                     : "hover:bg-clay-50 dark:hover:bg-stone-700 ease-out transition-all duration-300"
                 } outline-hidden cursor-pointer font-medium leading-none`}
