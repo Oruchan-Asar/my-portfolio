@@ -3,13 +3,25 @@ import { notFound } from "next/navigation";
 import NotionIcon from "@/components/notion/NotionIcon";
 import NotionRenderer from "@/components/notion/NotionRenderer";
 import RichText from "@/components/notion/RichText";
-import { resolveNoteBySlugPath } from "@/utils/notion";
+import { getSemestersAndCourses, resolveNoteBySlugPath } from "@/utils/notion";
 
-export const revalidate = 3600;
+export const revalidate = 21600;
 export const dynamicParams = true;
 
 export async function generateStaticParams() {
-  return [];
+  try {
+    const semesters = await getSemestersAndCourses();
+    const params = [];
+    for (const semester of semesters) {
+      params.push({ slug: [semester.slug] });
+      for (const course of semester.courses) {
+        params.push({ slug: [semester.slug, course.slug] });
+      }
+    }
+    return params;
+  } catch {
+    return [];
+  }
 }
 
 export async function generateMetadata({ params }) {

@@ -1,13 +1,5 @@
 import { NextResponse } from "next/server";
-import sharp from "sharp";
 import { normalizeNotionId, notionFetch } from "@/utils/notion";
-
-const OPTIMIZABLE_TYPES = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/jpg",
-  "image/webp",
-]);
 
 function extractMediaUrl(resource, kind) {
   if (!resource) return null;
@@ -54,76 +46,26 @@ export async function GET(request, context) {
         ? `/pages/${id}`
         : `/blocks/${id}`;
 
-    // Always fetch fresh metadata so we get an unexpired signed S3 URL
-    const resource = await notionFetch(endpoint, { cache: "no-store" });
+    // Notion signed S3 URLs stay valid for 60 minutes; cache lookup for 25 minutes
+    // to stay well under Notion's 3 req/s rate limit while never serving expired URLs.
+    const resource = await notionFetch(endpoint, {
+      revalidate: 1500,
+      tags: ["notion", `notion-media-${id}`],
+    });
     const mediaUrl = extractMediaUrl(resource, kind);
 
     if (!mediaUrl) {
       return NextResponse.json({ error: "Media not found" }, { status: 404 });
     }
 
-    const upstream = await fetch(mediaUrl, { cache: "no-store" });
-    if (!upstream.ok) {
-      return NextResponse.json(
-        { error: "Failed to fetch upstream media" },
-        { status: 502 }
-      );
-    }
-
-    const rawContentType =
-      (upstream.headers.get("content-type") || "application/octet-stream")
-        .split(";")[0]
-        .trim()
-        .toLowerCase();
-
-    const cacheControl =
-      "public, max-age=1800, s-maxage=1800, stale-while-revalidate=600";
-
-    // Optimize raster images with sharp (significantly reduces multi-MB Notion PNGs)
-    if (OPTIMIZABLE_TYPES.has(rawContentType)) {
-      try {
-        const inputBuffer = Buffer.from(await upstream.arrayBuffer());
-        const accept = request.headers.get("accept") || "";
-        const maxWidth = kind === "page-icon" || kind === "callout-icon" ? 128 : 1600;
-
-        let pipeline = sharp(inputBuffer, { failOn: "none" }).resize({
-          width: maxWidth,
-          withoutEnlargement: true,
-        });
-
-        let outputType = rawContentType;
-        if (accept.includes("image/webp")) {
-          pipeline = pipeline.webp({ quality: 82, effort: 4 });
-          outputType = "image/webp";
-        } else if (rawContentType === "image/png") {
-          pipeline = pipeline.png({ compressionLevel: 9, palette: true });
-        } else if (rawContentType === "image/jpeg" || rawContentType === "image/jpg") {
-          pipeline = pipeline.jpeg({ quality: 82, mozjpeg: true });
-          outputType = "image/jpeg";
-        }
-
-        const optimizedBuffer = await pipeline.toBuffer();
-
-        return new NextResponse(optimizedBuffer, {
-          status: 200,
-          headers: {
-            "Content-Type": outputType,
-            "Cache-Control": cacheControl,
-            Vary: "Accept",
-          },
-        });
-      } catch {
-        // If sharp fails on an unusual image format, fall through to raw stream
-      }
-    }
-
-    return new NextResponse(upstream.body, {
-      status: 200,
-      headers: {
-        "Content-Type": rawContentType,
-        "Cache-Control": cacheControl,
-      },
-    });
+    // Redirect directly to Notion's signed S3/CloudFront URL instead of buffering
+    // multi-MB images through Netlify Functions (avoids 10s timeouts and 6MB limits).
+    const response = NextResponse.redirect(mediaUrl, 307);
+    response.headers.set(
+      "Cache-Control",
+      "public, max-age=1500, s-maxage=1500, stale-while-revalidate=300"
+    );
+    return response;
   } catch (error) {
     const status = error?.status === 404 ? 404 : 500;
     return NextResponse.json(

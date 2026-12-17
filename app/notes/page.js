@@ -2,7 +2,7 @@ import Link from "next/link";
 import NotionIcon from "@/components/notion/NotionIcon";
 import { getSemestersAndCourses, isNotionConfigured } from "@/utils/notion";
 
-export const revalidate = 3600;
+export const revalidate = 21600;
 
 export const metadata = {
   title: "Notes | Oruchan Asar",

@@ -1,6 +1,8 @@
+import { cache } from "react";
+
 const NOTION_API_BASE = "https://api.notion.com/v1";
 const NOTION_VERSION = "2022-06-28";
-const DEFAULT_REVALIDATE = 3600; // 1 hour ISR cache
+const DEFAULT_REVALIDATE = 21600; // 6 hours ISR cache (use /api/revalidate-notes for instant refresh)
 
 /**
  * Extracts a canonical dashed Notion UUID from a raw ID, dashed UUID, or Notion page URL.
@@ -83,7 +85,7 @@ export function isNotionConfigured() {
  */
 export async function notionFetch(
   endpoint,
-  { revalidate = DEFAULT_REVALIDATE, tags = ["notion"], cache } = {}
+  { revalidate = DEFAULT_REVALIDATE, tags = ["notion"], cache: cacheMode } = {}
 ) {
   const token = process.env.NOTION_TOKEN?.trim();
   if (!token) {
@@ -99,18 +101,25 @@ export async function notionFetch(
     },
   };
 
-  if (cache === "no-store") {
+  if (cacheMode === "no-store") {
     fetchOptions.cache = "no-store";
   } else {
     fetchOptions.next = { revalidate, tags };
   }
 
   let attempt = 0;
-  while (attempt < 3) {
-    const res = await fetch(url, fetchOptions);
-    if (res.status === 429) {
-      const retryAfter = Number(res.headers.get("retry-after")) || 1;
-      await new Promise((r) => setTimeout(r, Math.min(retryAfter, 5) * 1000));
+  while (attempt < 4) {
+    const res = await fetch(url, {
+      ...fetchOptions,
+      signal: AbortSignal.timeout(8000),
+    });
+
+    if (res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) {
+      const retryAfter = Number(res.headers.get("retry-after"));
+      const delayMs = Number.isFinite(retryAfter) && retryAfter > 0
+        ? Math.min(retryAfter, 3) * 1000
+        : 400 * (attempt + 1);
+      await new Promise((r) => setTimeout(r, delayMs));
       attempt += 1;
       continue;
     }
@@ -127,7 +136,7 @@ export async function notionFetch(
     return res.json();
   }
 
-  throw new Error(`Notion API rate limit exceeded on ${endpoint}`);
+  throw new Error(`Notion API rate limit / transient error on ${endpoint}`);
 }
 
 export function extractRichTextPlain(richText = []) {
@@ -176,7 +185,7 @@ export function extractPageCover(page) {
   return null;
 }
 
-export async function getPageMeta(pageId) {
+export const getPageMeta = cache(async function getPageMeta(pageId) {
   const normalized = normalizeNotionId(pageId);
   if (!normalized) return null;
   const page = await notionFetch(`/pages/${normalized}`, {
@@ -193,7 +202,7 @@ export async function getPageMeta(pageId) {
     lastEditedTime: page.last_edited_time,
     archived: Boolean(page.archived || page.in_trash),
   };
-}
+});
 
 async function runInBatches(items, batchSize, worker) {
   const results = [];
@@ -208,7 +217,9 @@ async function runInBatches(items, batchSize, worker) {
 /**
  * Lists all direct child blocks of a page or block (handling pagination).
  */
-export async function getDirectBlockChildren(blockId) {
+export const getDirectBlockChildren = cache(async function getDirectBlockChildren(
+  blockId
+) {
   const normalized = normalizeNotionId(blockId);
   if (!normalized) return [];
 
@@ -229,7 +240,7 @@ export async function getDirectBlockChildren(blockId) {
   } while (cursor);
 
   return blocks;
-}
+});
 
 /**
  * Recursively fetches a block tree for rendering a Notion page.
@@ -248,12 +259,14 @@ export async function getBlockTree(blockId, depth = 0, maxDepth = 5) {
 
   if (parents.length === 0) return blocks;
 
-  const childrenList = await runInBatches(parents, 4, async (parent) => ({
+  const childrenList = await runInBatches(parents, 3, async (parent) => ({
     id: parent.id,
     children: await getBlockTree(parent.id, depth + 1, maxDepth),
   }));
 
-  const childrenMap = new Map(childrenList.map((entry) => [entry.id, entry.children]));
+  const childrenMap = new Map(
+    childrenList.map((entry) => [entry.id, entry.children])
+  );
 
   return blocks.map((block) => {
     if (childrenMap.has(block.id)) {
@@ -297,12 +310,10 @@ function extractChildPagesFromBlocks(blocks) {
 }
 
 /**
- * Resolves configured root pages into a flat list of semesters, each containing its courses.
- * Automatically handles both:
- *  - Hub root (e.g. KIT -> WS-26/27, SS-26 -> Courses -> Lectures)
- *  - Semester root (e.g. WS-26/27 -> Courses -> Lectures)
+ * Lightweight discovery of top-level semester stubs ONLY (2-4 Notion API calls total,
+ * instead of fetching every course across every semester).
  */
-export async function getSemestersAndCourses() {
+const getSemesterStubs = cache(async function getSemesterStubs() {
   const { configured, rootIds } = isNotionConfigured();
   if (!configured) return [];
 
@@ -318,33 +329,26 @@ export async function getSemestersAndCourses() {
     const level1Pages = extractChildPagesFromBlocks(rootBlocks);
     if (level1Pages.length === 0) continue;
 
-    // Inspect L1 children to determine whether root is a hub (KIT -> Semesters -> Courses)
-    // or already a semester page (WS-26/27 -> Courses -> Lectures).
-    const level1WithBlocks = await runInBatches(level1Pages, 3, async (stub) => {
-      const blocks = await getDirectBlockChildren(stub.id).catch(() => []);
-      return { stub, blocks, childPages: extractChildPagesFromBlocks(blocks) };
-    });
-
-    // Check a sample of L2 pages to see if they contain child_pages (lectures)
-    const sampleL2 = level1WithBlocks
-      .flatMap((entry) => entry.childPages)
-      .slice(0, 4);
+    // Peek at the first L1 child and its first L2 child (2 calls max) to detect
+    // whether root is a hub (KIT -> Semesters -> Courses) or already a semester page.
+    const firstL1Blocks = await getDirectBlockChildren(level1Pages[0].id).catch(
+      () => []
+    );
+    const firstL2Pages = extractChildPagesFromBlocks(firstL1Blocks);
 
     let isHubRoot = false;
-    if (sampleL2.length > 0) {
-      const sampleL3 = await runInBatches(sampleL2, 3, async (l2) => {
-        const blocks = await getDirectBlockChildren(l2.id).catch(() => []);
-        return extractChildPagesFromBlocks(blocks).length;
-      });
-      isHubRoot = sampleL3.some((count) => count > 0);
+    if (firstL2Pages.length > 0) {
+      const firstL2Blocks = await getDirectBlockChildren(
+        firstL2Pages[0].id
+      ).catch(() => []);
+      isHubRoot = extractChildPagesFromBlocks(firstL2Blocks).length > 0;
     }
 
     if (isHubRoot) {
-      for (const entry of level1WithBlocks) {
+      for (const l1 of level1Pages) {
         semesterStubs.push({
-          id: entry.stub.id,
-          title: entry.stub.title,
-          courseStubs: entry.childPages,
+          id: l1.id,
+          title: l1.title,
         });
       }
     } else {
@@ -352,32 +356,39 @@ export async function getSemestersAndCourses() {
         id: rootMeta.id,
         title: rootMeta.title,
         meta: rootMeta,
-        courseStubs: level1Pages,
-        prefetchedCourseBlocks: new Map(
-          level1WithBlocks.map((e) => [e.stub.id, e.childPages])
-        ),
       });
     }
   }
 
-  const uniqueSemesters = assignUniqueSlugs(semesterStubs);
+  return assignUniqueSlugs(semesterStubs);
+});
 
-  const semesters = await runInBatches(uniqueSemesters, 2, async (sem) => {
-    const semMeta = sem.meta || (await getPageMeta(sem.id).catch(() => null));
+/**
+ * Fetches all configured semesters and their courses with icons & lecture counts.
+ * Used by `/notes` index and `generateStaticParams()`.
+ */
+export const getSemestersAndCourses = cache(async function getSemestersAndCourses() {
+  const semesterStubs = await getSemesterStubs();
+  if (semesterStubs.length === 0) return [];
+
+  const semesters = await runInBatches(semesterStubs, 2, async (sem) => {
+    const [semMeta, semBlocks] = await Promise.all([
+      sem.meta
+        ? Promise.resolve(sem.meta)
+        : getPageMeta(sem.id).catch(() => null),
+      getDirectBlockChildren(sem.id).catch(() => []),
+    ]);
     if (!semMeta || semMeta.archived) return null;
 
-    const courses = await runInBatches(sem.courseStubs, 3, async (courseStub) => {
-      const prefetchedLectures = sem.prefetchedCourseBlocks?.get(courseStub.id);
-      const [courseMeta, lectures] = await Promise.all([
+    const courseStubs = extractChildPagesFromBlocks(semBlocks);
+    const courses = await runInBatches(courseStubs, 3, async (courseStub) => {
+      const [courseMeta, courseBlocks] = await Promise.all([
         getPageMeta(courseStub.id).catch(() => null),
-        prefetchedLectures
-          ? Promise.resolve(prefetchedLectures)
-          : getDirectBlockChildren(courseStub.id)
-              .then((blocks) => extractChildPagesFromBlocks(blocks))
-              .catch(() => []),
+        getDirectBlockChildren(courseStub.id).catch(() => []),
       ]);
       if (courseMeta?.archived) return null;
 
+      const lectures = extractChildPagesFromBlocks(courseBlocks);
       return {
         id: courseStub.id,
         title: courseMeta?.title || courseStub.title,
@@ -399,7 +410,7 @@ export async function getSemestersAndCourses() {
   });
 
   return semesters.filter(Boolean);
-}
+});
 
 /**
  * Collects heading blocks from a block tree for Table of Contents generation.
@@ -445,109 +456,122 @@ export function extractHeadings(blocks, acc = []) {
 }
 
 /**
- * Resolves a slug path under `/notes/[...slug]` to the target Notion page:
- *  - `/notes/<semester>` -> semester overview
- *  - `/notes/<semester>/<course>` -> course overview
- *  - `/notes/<semester>/<course>/<lecture>[/...]` -> lecture or nested subpage
+ * Fast, targeted slug resolver for `/notes/[...slug]`.
+ * Only fetches the exact branch along the requested slug path (~5 Notion calls
+ * instead of crawling every course across every semester), and deduplicates
+ * between `generateMetadata()` and the page component via React `cache()`.
  */
-export async function resolveNoteBySlugPath(slugSegments = []) {
+export const resolveNoteBySlugPath = cache(async function resolveNoteBySlugPath(
+  slugSegments = []
+) {
   const { configured } = isNotionConfigured();
   if (!configured || !Array.isArray(slugSegments) || slugSegments.length === 0) {
     return null;
   }
 
   const decodedSegments = slugSegments.map((s) => decodeURIComponent(s));
-  const semesters = await getSemestersAndCourses();
+  const semesterStubs = await getSemesterStubs();
+  if (semesterStubs.length === 0) return null;
 
   const firstSegment = decodedSegments[0];
   const firstAsId = normalizeNotionId(firstSegment);
 
   // 1. Match semester segment
-  let currentSemester = semesters.find(
+  let matchedSemester = semesterStubs.find(
     (s) =>
       s.slug === firstSegment ||
       (firstAsId && normalizeNotionId(s.id) === firstAsId)
   );
 
-  // Backwards-compatible fallback: allow `/notes/<course>` if unambiguous
   let courseStartIndex = 1;
-  let currentCourse = null;
+  let semesterCourseStubs = null;
+  let matchedCourse = null;
 
-  if (!currentSemester) {
-    for (const sem of semesters) {
-      const found = sem.courses.find(
+  // Backwards-compatible fallback: allow `/notes/<course>` if first segment is a course
+  if (!matchedSemester) {
+    for (const sem of semesterStubs) {
+      const blocks = await getDirectBlockChildren(sem.id).catch(() => []);
+      const courses = extractChildPagesFromBlocks(blocks);
+      const found = courses.find(
         (c) =>
           c.slug === firstSegment ||
           (firstAsId && normalizeNotionId(c.id) === firstAsId)
       );
       if (found) {
-        currentSemester = sem;
-        currentCourse = found;
+        matchedSemester = sem;
+        semesterCourseStubs = courses;
+        matchedCourse = found;
         courseStartIndex = 0;
         break;
       }
     }
-    if (!currentSemester) return null;
+    if (!matchedSemester) return null;
   }
 
   // Semester-only route: `/notes/<semester>`
   if (courseStartIndex === 1 && decodedSegments.length === 1) {
+    const semesters = await getSemestersAndCourses();
+    const fullSem = semesters.find((s) => s.id === matchedSemester.id);
+    if (!fullSem) return null;
+
     return {
       isSemesterRoot: true,
       page: {
-        id: currentSemester.id,
-        title: currentSemester.title,
-        slug: currentSemester.slug,
-        icon: currentSemester.icon,
-        cover: currentSemester.cover,
-        lastEditedTime: currentSemester.lastEditedTime,
+        id: fullSem.id,
+        title: fullSem.title,
+        slug: fullSem.slug,
+        icon: fullSem.icon,
+        cover: fullSem.cover,
+        lastEditedTime: fullSem.lastEditedTime,
       },
-      semester: currentSemester,
+      semester: fullSem,
       isCourseRoot: false,
-      currentHref: `/notes/${currentSemester.slug}`,
+      currentHref: `/notes/${fullSem.slug}`,
       breadcrumbs: [
         { title: "Notes", href: "/notes" },
-        { title: currentSemester.title, href: `/notes/${currentSemester.slug}` },
+        { title: fullSem.title, href: `/notes/${fullSem.slug}` },
       ],
       blocks: [],
       headings: [],
-      childPages: currentSemester.courses,
+      childPages: fullSem.courses,
       childPageMap: {},
       prevPage: null,
       nextPage: null,
     };
   }
 
-  // 2. Match course segment
-  if (!currentCourse) {
+  // 2. Match course segment within ONLY this semester (1 API call!)
+  if (!matchedCourse) {
+    const semBlocks = await getDirectBlockChildren(matchedSemester.id);
+    semesterCourseStubs = extractChildPagesFromBlocks(semBlocks);
     const courseSeg = decodedSegments[1];
     const courseAsId = normalizeNotionId(courseSeg);
-    currentCourse = currentSemester.courses.find(
+    matchedCourse = semesterCourseStubs.find(
       (c) =>
         c.slug === courseSeg ||
         (courseAsId && normalizeNotionId(c.id) === courseAsId)
     );
-    if (!currentCourse) return null;
+    if (!matchedCourse) return null;
   }
 
-  const courseHref = `/notes/${currentSemester.slug}/${currentCourse.slug}`;
+  const courseHref = `/notes/${matchedSemester.slug}/${matchedCourse.slug}`;
   const breadcrumbs = [
     { title: "Notes", href: "/notes" },
-    { title: currentSemester.title, href: `/notes/${currentSemester.slug}` },
-    { title: currentCourse.title, href: courseHref },
+    { title: matchedSemester.title, href: `/notes/${matchedSemester.slug}` },
+    { title: matchedCourse.title, href: courseHref },
   ];
 
-  let targetId = currentCourse.id;
-  let targetSlugPath = [currentSemester.slug, currentCourse.slug];
-  let siblings = currentSemester.courses.map((c) => ({
+  let targetId = matchedCourse.id;
+  let targetSlugPath = [matchedSemester.slug, matchedCourse.slug];
+  let siblings = (semesterCourseStubs || []).map((c) => ({
     id: c.id,
     title: c.title,
-    href: `/notes/${currentSemester.slug}/${c.slug}`,
+    href: `/notes/${matchedSemester.slug}/${c.slug}`,
   }));
 
   const lectureStartIndex = courseStartIndex + 1;
 
-  // 3. Walk deeper nested pages (e.g. `/notes/ws-26-27/it-security/01-basics`)
+  // 3. Walk deeper nested pages along ONLY the requested branch
   for (let i = lectureStartIndex; i < decodedSegments.length; i++) {
     const seg = decodedSegments[i];
     const segAsId = normalizeNotionId(seg);
@@ -586,20 +610,16 @@ export async function resolveNoteBySlugPath(slugSegments = []) {
   const currentHref = `/notes/${targetSlugPath.join("/")}`;
   const rawChildPages = extractChildPagesFromBlocks(blocks);
 
-  const childPages = await runInBatches(rawChildPages, 3, async (child) => {
-    const meta = await getPageMeta(child.id).catch(() => null);
-    if (meta?.archived) return null;
-    return {
-      id: child.id,
-      title: meta?.title || child.title,
-      slug: child.slug,
-      href: `${currentHref}/${child.slug}`,
-      icon: meta?.icon || null,
-      lastEditedTime: meta?.lastEditedTime || null,
-    };
-  });
+  // Build childPageMap directly from child_page blocks (zero extra per-child API fan-out!)
+  const validChildPages = rawChildPages.map((child) => ({
+    id: child.id,
+    title: child.title,
+    slug: child.slug,
+    href: `${currentHref}/${child.slug}`,
+    icon: null,
+    lastEditedTime: null,
+  }));
 
-  const validChildPages = childPages.filter(Boolean);
   const childPageMap = Object.fromEntries(
     validChildPages.map((cp) => [cp.id, cp])
   );
@@ -620,9 +640,9 @@ export async function resolveNoteBySlugPath(slugSegments = []) {
     isSemesterRoot: false,
     page,
     semester: {
-      id: currentSemester.id,
-      title: currentSemester.title,
-      slug: currentSemester.slug,
+      id: matchedSemester.id,
+      title: matchedSemester.title,
+      slug: matchedSemester.slug,
     },
     isCourseRoot: !isLectureLevel,
     currentHref,
@@ -634,4 +654,4 @@ export async function resolveNoteBySlugPath(slugSegments = []) {
     prevPage,
     nextPage,
   };
-}
+});
