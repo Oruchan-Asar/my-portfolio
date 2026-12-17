@@ -1,4 +1,5 @@
 import katex from "katex";
+import { parseMathSegments } from "@/utils/mathText";
 
 const COLOR_MAP = {
   gray: "text-stone-500 dark:text-stone-400",
@@ -26,16 +27,45 @@ export function getNotionColorClass(color) {
   return COLOR_MAP[color] || "";
 }
 
-function renderInlineMath(expression) {
+function renderMathHtml(expression, displayMode = false) {
   try {
     return katex.renderToString(expression, {
-      displayMode: false,
+      displayMode,
       throwOnError: false,
       strict: false,
     });
   } catch {
     return null;
   }
+}
+
+function renderPlainTextWithMath(text) {
+  const segments = parseMathSegments(text);
+  if (segments.length === 1 && segments[0].type === "text") {
+    return text;
+  }
+
+  return segments.map((seg, i) => {
+    if (seg.type !== "math") return <span key={i}>{seg.value}</span>;
+    const html = renderMathHtml(seg.value, Boolean(seg.display));
+    if (!html) return <span key={i}>{seg.value}</span>;
+    if (seg.display) {
+      return (
+        <span
+          key={i}
+          className="block my-3 overflow-x-auto text-center"
+          dangerouslySetInnerHTML={{ __html: html }}
+        />
+      );
+    }
+    return (
+      <span
+        key={i}
+        className="inline-block align-baseline"
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+    );
+  });
 }
 
 export default function RichText({ richText }) {
@@ -49,7 +79,7 @@ export default function RichText({ richText }) {
 
         let content;
         if (item.type === "equation" && item.equation?.expression) {
-          const html = renderInlineMath(item.equation.expression);
+          const html = renderMathHtml(item.equation.expression, false);
           content = html ? (
             <span
               className="inline-block align-baseline"
@@ -68,8 +98,10 @@ export default function RichText({ richText }) {
               {end ? `${start} → ${end}` : start}
             </span>
           );
-        } else {
+        } else if (annotations.code) {
           content = plain_text;
+        } else {
+          content = renderPlainTextWithMath(plain_text);
         }
 
         if (annotations.code) {

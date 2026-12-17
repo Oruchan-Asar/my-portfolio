@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import NotionIcon from "@/components/notion/NotionIcon";
 import NotionRenderer from "@/components/notion/NotionRenderer";
+import RichText from "@/components/notion/RichText";
 import { resolveNoteBySlugPath } from "@/utils/notion";
 
 export const revalidate = 3600;
@@ -162,9 +163,10 @@ export default async function NoteDetailPage({ params }) {
   }
 
   const hasInlineTocBlock = blocks.some((b) => b.type === "table_of_contents");
+  const tocHeadings = headings.filter((h) => h.level <= 3);
 
   return (
-    <article className="mx-auto max-w-3xl">
+    <article className="mx-auto max-w-4xl">
       {/* Breadcrumbs */}
       <nav
         aria-label="Breadcrumb"
@@ -234,14 +236,14 @@ export default async function NoteDetailPage({ params }) {
       </header>
 
       {/* Auto Table of Contents for longer notes */}
-      {!hasInlineTocBlock && headings.length >= 2 && (
+      {!hasInlineTocBlock && tocHeadings.length >= 2 && (
         <details className="notion-toggle mb-8 rounded-xl border border-stone-200 bg-white/80 px-4 py-3 dark:border-stone-800 dark:bg-stone-900/60">
           <summary className="cursor-pointer text-xs font-semibold uppercase tracking-wider text-stone-600 dark:text-stone-300">
-            <span>On this page ({headings.length} sections)</span>
+            <span>On this page ({tocHeadings.length} sections)</span>
           </summary>
           <nav aria-label="On this page" className="pt-3 pl-4">
             <ul className="space-y-1.5 text-sm">
-              {headings.map((h) => (
+              {tocHeadings.map((h) => (
                 <li
                   key={h.id}
                   style={{ paddingLeft: `${(h.level - 1) * 0.75}rem` }}
@@ -250,7 +252,11 @@ export default async function NoteDetailPage({ params }) {
                     href={`#${h.id}`}
                     className="text-stone-600 hover:text-clay-700 dark:text-stone-400 dark:hover:text-clay-300 transition-colors"
                   >
-                    {h.text}
+                    {h.richText?.length ? (
+                      <RichText richText={h.richText} />
+                    ) : (
+                      h.text
+                    )}
                   </a>
                 </li>
               ))}

@@ -54,11 +54,11 @@ export default async function CodeBlock({ code, language, caption }) {
         </div>
         {highlightedHtml ? (
           <div
-            className="notion-code-block overflow-x-auto p-4 text-sm leading-relaxed"
+            className="notion-code-block overflow-x-auto p-4 text-xs sm:text-[13px] leading-relaxed"
             dangerouslySetInnerHTML={{ __html: highlightedHtml }}
           />
         ) : (
-          <pre className="overflow-x-auto p-4 font-mono text-sm leading-relaxed text-stone-800 dark:text-stone-200">
+          <pre className="overflow-x-auto p-4 font-mono text-xs sm:text-[13px] leading-relaxed text-stone-800 dark:text-stone-200">
             <code>{code}</code>
           </pre>
         )}

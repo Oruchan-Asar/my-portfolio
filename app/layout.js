@@ -45,8 +45,12 @@ export default function RootLayout({ children }) {
             </div>
           </div>
           <div className="w-full max-w-5xl">{children}</div>
-          <Analytics />
-          <SpeedInsights />
+          {process.env.VERCEL && (
+            <>
+              <Analytics />
+              <SpeedInsights />
+            </>
+          )}
           <Footer />
         </ThemeProvider>
       </body>

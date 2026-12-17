@@ -4,6 +4,7 @@ import RichText, { getNotionColorClass } from "./RichText";
 import CodeBlock from "./CodeBlock";
 import NotionIcon from "./NotionIcon";
 import { extractRichTextPlain } from "@/utils/notion";
+import { extractStandaloneEquationFromRichText } from "@/utils/mathText";
 
 /**
  * Groups consecutive list items into semantic <ul> / <ol> wrappers.
@@ -143,6 +144,24 @@ async function renderBlock(block, context) {
       if (richText.length === 0 && !block.children?.length) {
         return <div key={block.id} className="h-3" aria-hidden="true" />;
       }
+
+      const standaloneEq = !block.children?.length
+        ? extractStandaloneEquationFromRichText(richText)
+        : null;
+      if (standaloneEq) {
+        const html = renderBlockMath(standaloneEq);
+        if (html) {
+          return (
+            <div
+              key={block.id}
+              className="my-5 overflow-x-auto rounded-lg border border-stone-200/70 bg-white/80 px-4 py-3 text-center dark:border-stone-800 dark:bg-stone-900/60"
+            >
+              <div dangerouslySetInnerHTML={{ __html: html }} />
+            </div>
+          );
+        }
+      }
+
       return (
         <div key={block.id} className="my-3">
           <p
@@ -414,7 +433,7 @@ async function renderBlock(block, context) {
         >
           <table className="w-full text-left text-sm border-separate border-spacing-0">
             {headerRow && (
-              <thead className="sticky top-0 z-10 bg-stone-100 dark:bg-stone-800/95">
+              <thead className="sticky top-0 z-10 bg-stone-100 dark:bg-stone-800">
                 <tr>
                   {(headerRow.table_row?.cells || []).map((cell, cIdx) => (
                     <th
@@ -470,13 +489,13 @@ async function renderBlock(block, context) {
 
       return (
         <figure key={block.id} className="my-6">
-          <div className="overflow-hidden rounded-lg border border-stone-200 bg-stone-100/60 dark:border-stone-800 dark:bg-stone-900">
+          <div className="overflow-hidden rounded-lg border border-stone-200 bg-white p-2 sm:p-3 dark:border-stone-700/80 dark:bg-stone-100">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={src}
               alt={captionText || "Lecture note diagram"}
               loading="lazy"
-              className="mx-auto max-h-[640px] w-auto object-contain"
+              className="mx-auto max-h-[640px] w-auto rounded object-contain dark:brightness-95"
             />
           </div>
           {img?.caption?.length > 0 && (
@@ -643,7 +662,7 @@ async function renderBlock(block, context) {
                 📄
               </span>
             )}
-            <span className="truncate font-medium text-stone-800 group-hover:text-clay-800 dark:text-stone-100 dark:group-hover:text-clay-300 transition-colors">
+            <span className="font-medium leading-snug text-stone-800 group-hover:text-clay-800 dark:text-stone-100 dark:group-hover:text-clay-300 transition-colors">
               {child.title}
             </span>
           </div>
@@ -669,7 +688,7 @@ async function renderBlock(block, context) {
             Contents
           </p>
           <ul className="space-y-1 text-sm">
-            {headings.map((h) => (
+            {headings.filter((h) => h.level <= 3).map((h) => (
               <li
                 key={h.id}
                 style={{ paddingLeft: `${(h.level - 1) * 0.75}rem` }}
@@ -678,7 +697,11 @@ async function renderBlock(block, context) {
                   href={`#${h.id}`}
                   className="text-stone-600 hover:text-clay-700 dark:text-stone-400 dark:hover:text-clay-300 transition-colors"
                 >
-                  {h.text}
+                  {h.richText?.length ? (
+                    <RichText richText={h.richText} />
+                  ) : (
+                    h.text
+                  )}
                 </a>
               </li>
             ))}

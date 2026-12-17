@@ -430,6 +430,7 @@ export function extractHeadings(blocks, acc = []) {
             id,
             level,
             text,
+            richText: block[block.type]?.rich_text || [],
           });
         }
       }
